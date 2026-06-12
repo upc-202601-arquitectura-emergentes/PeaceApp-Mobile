@@ -6,6 +6,8 @@ import ReportSchema
 import com.innovatech.peaceapp.Alert.Beans.Alert
 import com.innovatech.peaceapp.Alert.Beans.AlertSchema
 import com.innovatech.peaceapp.Map.Beans.Report
+import com.innovatech.peaceapp.Map.Beans.SafeRouteRequest
+import com.innovatech.peaceapp.Map.Beans.SafeRouteResponse
 import retrofit2.Call
 import retrofit2.http.Body
 import retrofit2.http.DELETE
@@ -95,4 +97,10 @@ interface PlaceHolder {
 
     @DELETE("api/v1/alerts/user/{userId}")
     fun deleteAlertsByUserId(@Path("userId") userId: Int): Call<Void>
+
+    // -------------------------------------------------------------
+    // IA — RUTA SEGURA (AIService)
+    // -------------------------------------------------------------
+    @POST("api/v1/ai/safe-route")
+    fun getSafeRoute(@Body request: SafeRouteRequest): Call<SafeRouteResponse>
 }

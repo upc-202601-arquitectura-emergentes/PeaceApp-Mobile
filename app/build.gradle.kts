@@ -41,6 +41,9 @@ dependencies {
     implementation("com.mapbox.maps:android:11.6.1")
     // Search Mapbox
     implementation("com.mapbox.search:mapbox-search-android-ui:2.5.0")
+    // PlaceAutocomplete.create() referencia tipos de search-base que el artefacto UI
+    // solo expone en runtime; sin esto el Kotlin compiler no resuelve la sobrecarga.
+    implementation("com.mapbox.search:base:2.5.0")
     //Cloudinary
     implementation("com.cloudinary:cloudinary-android:3.0.2")
 

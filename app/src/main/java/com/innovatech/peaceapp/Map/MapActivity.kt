@@ -12,6 +12,7 @@ import android.os.Handler
 import android.text.Editable
 import android.text.TextWatcher
 import android.util.Log
+import android.view.MotionEvent
 import android.view.View
 import android.view.animation.AccelerateDecelerateInterpolator
 import android.widget.EditText
@@ -40,6 +41,9 @@ import com.innovatech.peaceapp.GlobalUserEmail
 import com.innovatech.peaceapp.Map.Adapters.AdapterLocationRecent
 import com.innovatech.peaceapp.Map.Beans.PropertiesPlace
 import com.innovatech.peaceapp.Map.Beans.Report
+import com.innovatech.peaceapp.Map.Beans.AiCoordinate
+import com.innovatech.peaceapp.Map.Beans.SafeRouteRequest
+import com.innovatech.peaceapp.Map.Beans.SafeRouteResponse
 import com.innovatech.peaceapp.Map.Models.RetrofitClient
 import com.innovatech.peaceapp.Map.Models.RetrofitClientMapbox
 import com.innovatech.peaceapp.Profile.Beans.UserProfile
@@ -50,22 +54,26 @@ import com.innovatech.peaceapp.StartingPoint.GlobalRecentLocation
 import com.mapbox.geojson.Point
 import com.mapbox.maps.CameraOptions
 import com.mapbox.maps.MapView
-import com.mapbox.maps.plugin.LocationPuck2D
 import com.mapbox.maps.plugin.animation.camera
 import com.mapbox.maps.plugin.annotation.annotations
+import com.mapbox.maps.plugin.annotation.generated.PointAnnotationManager
 import com.mapbox.maps.plugin.annotation.generated.PointAnnotationOptions
 import com.mapbox.maps.plugin.annotation.generated.createPointAnnotationManager
 import com.mapbox.maps.plugin.attribution.attribution
 import com.mapbox.maps.plugin.compass.compass
+import com.mapbox.maps.plugin.gestures.gestures
 import com.mapbox.maps.plugin.locationcomponent.LocationComponentPlugin
+import com.mapbox.maps.plugin.locationcomponent.createDefault2DPuck
 import com.mapbox.maps.plugin.locationcomponent.location
 import com.mapbox.maps.plugin.logo.logo
 import com.mapbox.maps.plugin.scalebar.scalebar
-import com.mapbox.search.autofill.AddressAutofill
-import com.mapbox.search.autofill.AddressAutofillResult
-import com.mapbox.search.autofill.AddressAutofillSuggestion
-import com.mapbox.search.autofill.Query
-import com.mapbox.search.ui.adapter.autofill.AddressAutofillUiAdapter
+import com.mapbox.search.autocomplete.PlaceAutocomplete
+import com.mapbox.search.autocomplete.PlaceAutocompleteOptions
+import com.mapbox.search.autocomplete.PlaceAutocompleteResult
+import com.mapbox.search.autocomplete.PlaceAutocompleteSuggestion
+import com.mapbox.search.common.IsoCountryCode
+import com.mapbox.search.common.IsoLanguageCode
+import com.mapbox.search.ui.adapter.autocomplete.PlaceAutocompleteUiAdapter
 import com.mapbox.search.ui.view.CommonSearchViewConfiguration
 import com.mapbox.search.ui.view.DistanceUnitType
 import com.mapbox.search.ui.view.SearchResultsView
@@ -87,10 +95,17 @@ class MapActivity : AppCompatActivity() {
     private lateinit var mapView: MapView
     private lateinit var token: String
     private lateinit var txtCurrentLocation: TextView
-    private lateinit var addressAutofill: AddressAutofill
+    private lateinit var placeAutocomplete: PlaceAutocomplete
     private lateinit var searchLocation: EditText
     private lateinit var searchResultsView: SearchResultsView
-    private lateinit var addressAutofillUiAdapter: AddressAutofillUiAdapter
+    private lateinit var placeAutocompleteUiAdapter: PlaceAutocompleteUiAdapter
+    // Búsqueda restringida a Perú y en español: sin esto la Search Box API
+    // devuelve resultados globales irrelevantes (Bolivia, México, etc.).
+    private val placeAutocompleteOptions = PlaceAutocompleteOptions(
+        limit = 10,
+        countries = listOf(IsoCountryCode.PERU),
+        language = IsoLanguageCode.SPANISH
+    )
     private var ignoreNextQueryTextUpdate: Boolean = false
     private lateinit var mapPin: View
     private var coordinatesCurrentLocation: Point = Point.fromLngLat(0.0, 0.0)
@@ -106,11 +121,20 @@ class MapActivity : AppCompatActivity() {
     private lateinit var searchBox: CardView
     private val processedReports = mutableSetOf<Int>() // This will store the ID of the reports that have already triggered an alert.
     private val popupTriggeredReports = mutableSetOf<Int>() // Tracks reports that have triggered a popup
+    // Un solo manager de anotaciones reutilizado para TODOS los marcadores, y caché de íconos por tipo.
+    // Antes se creaba un manager (capa de render) + un bitmap por cada marcador → el mapa colapsaba con miles de zonas.
+    private var pointAnnotationManager: PointAnnotationManager? = null
+    private val markerBitmapCache = HashMap<Int, Bitmap>()
+    private var multiAlertPopupShown = false // el popup de "alerta en la zona" se muestra una sola vez
     private var userId: Int = 0
     private lateinit var email: String
     private lateinit var btnNewReport: LinearLayout
     private var lastRecentLongitude: Double = 0.0
     private var lastRecentLatitude: Double = 0.0
+    // Posición GPS real del usuario: es el ORIGEN para la ruta segura de IA.
+    // (coordinatesCurrentLocation no sirve: se sobrescribe con el destino al buscar.)
+    private var userGpsLatitude: Double = 0.0
+    private var userGpsLongitude: Double = 0.0
 
     private lateinit var handler: Handler
     private val proximityCheckRunnable = object : Runnable {
@@ -121,23 +145,35 @@ class MapActivity : AppCompatActivity() {
             // Llama a checkProximityToReports con las coordenadas actuales
             checkProximityToReports(currentLat, currentLon)
 
-            // Repite el chequeo después de un intervalo de tiempo (por ejemplo, 5000 ms = 5 segundos)
-            handler.postDelayed(this, 1000)
+            // Repite el chequeo cada 5 s (antes 1 s: demasiado agresivo, saturaba la app
+            // en zonas con muchas zonas rojas cercanas).
+            handler.postDelayed(this, 5000)
         }
     }
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        // Un solo setContentView: inflar el layout dos veces creaba dos MapView,
+        // y el MapView "fantasma" bloqueaba los gestos (zoom/arrastre) del visible.
         setContentView(R.layout.activity_map)
         handler = Handler()
         handler.post(proximityCheckRunnable)
         // Example function that updates the alert counter
         val sharedPref = getSharedPreferences("GlobalPrefs", MODE_PRIVATE)
         userId = sharedPref.getInt("userId", 0)
-        enableEdgeToEdge()
-        setContentView(R.layout.activity_map)
         var tk = GlobalToken
         Log.i("Token", tk.token.toString())
 // In MapActivity - pass the current location to AlertActivity when the alert button is pressed
+        // Botón flotante del chatbot de seguridad (IA)
+        findViewById<ConstraintLayout>(R.id.btnChat).setOnClickListener {
+            val intent = Intent(this, com.innovatech.peaceapp.Chat.ChatActivity::class.java)
+            if (userGpsLatitude != 0.0 || userGpsLongitude != 0.0) {
+                intent.putExtra("lat", userGpsLatitude)
+                intent.putExtra("lng", userGpsLongitude)
+            }
+            startActivity(intent)
+        }
+
         val warningButton = findViewById<ConstraintLayout>(R.id.iconButton)
         warningButton.setOnClickListener {
 
@@ -148,7 +184,9 @@ class MapActivity : AppCompatActivity() {
         }
 
 
-        addressAutofill = AddressAutofill.create(locationProvider = null)
+        // PlaceAutocomplete (Search Box API) en lugar de AddressAutofill: AddressAutofill solo
+        // indexa direcciones postales, por eso "Puente Primavera" no encontraba el POI real.
+        placeAutocomplete = PlaceAutocomplete.create()
         searchLocation = findViewById(R.id.searchLocation)
         searchResultsView = findViewById(R.id.search_results_view)
         mapPin = findViewById(R.id.map_pin)
@@ -170,21 +208,22 @@ class MapActivity : AppCompatActivity() {
 
         searchResultsView.initialize(
             SearchResultsView.Configuration(
-                commonConfiguration = CommonSearchViewConfiguration(DistanceUnitType.IMPERIAL)
+                commonConfiguration = CommonSearchViewConfiguration(DistanceUnitType.METRIC)
             )
         )
 
-        addressAutofillUiAdapter = AddressAutofillUiAdapter(view = searchResultsView, addressAutofill = addressAutofill)
-        addressAutofillUiAdapter.addSearchListener(object :
-            AddressAutofillUiAdapter.SearchListener {
-            override fun onSuggestionSelected(suggestion: AddressAutofillSuggestion) {
+        placeAutocompleteUiAdapter = PlaceAutocompleteUiAdapter(view = searchResultsView, placeAutocomplete = placeAutocomplete)
+        placeAutocompleteUiAdapter.addSearchListener(object :
+            PlaceAutocompleteUiAdapter.SearchListener {
+            override fun onSuggestionSelected(suggestion: PlaceAutocompleteSuggestion) {
                 /* when is selected a suggestion, the address is shown in the search bar */
-
-                // ALERTA: Buscador con el autocompletado
-                // no descomentar, costo adicional
                 selectSuggestion(suggestion)
             }
-            override fun onSuggestionsShown(suggestions: List<AddressAutofillSuggestion>) {}
+            override fun onSuggestionsShown(suggestions: List<PlaceAutocompleteSuggestion>) {}
+            override fun onPopulateQueryClick(suggestion: PlaceAutocompleteSuggestion) {
+                searchLocation.setText(suggestion.name)
+                searchLocation.setSelection(suggestion.name.length)
+            }
             override fun onError(e: Exception) {}
         })
 
@@ -196,15 +235,20 @@ class MapActivity : AppCompatActivity() {
                     return
                 }
 
-                val query = Query.create(text.toString())
-                if (query != null) {
+                val query = text.toString().trim()
+                if (query.isNotEmpty()) {
                     lifecycleScope.launchWhenStarted {
-                        // ALERTA: AddressAutoFill
-                        //Log.i("AddressAutofill SEARCH QUERY", "Searching for: $query")
-                        addressAutofillUiAdapter.search(query) // this function is used to search the address
+                        // proximity ordena los resultados por cercanía al usuario
+                        // (sin esto Mapbox prioriza lugares de otras regiones del país)
+                        placeAutocompleteUiAdapter.search(
+                            query,
+                            null,
+                            searchProximity(),
+                            placeAutocompleteOptions
+                        )
                     }
                 }
-                searchResultsView.isVisible = query != null
+                searchResultsView.isVisible = query.isNotEmpty()
             }
 
             override fun beforeTextChanged(s: CharSequence, start: Int, count: Int, after: Int) {
@@ -259,6 +303,58 @@ class MapActivity : AppCompatActivity() {
         }
     }
 
+    // ------------------------------------------------------------------
+    // IA — RUTA SEGURA: consulta al AIService y muestra la alerta tipo Waze
+    // ------------------------------------------------------------------
+    private fun checkSafeRoute(destLatitude: Double, destLongitude: Double) {
+        if (userGpsLatitude == 0.0 && userGpsLongitude == 0.0) {
+            Log.i("SafeRouteAI", "Sin fix de GPS aún; no se evalúa la ruta")
+            return
+        }
+        val service = RetrofitClient.getClient(token)
+        val request = SafeRouteRequest(
+            AiCoordinate(userGpsLatitude, userGpsLongitude),
+            AiCoordinate(destLatitude, destLongitude)
+        )
+        Log.i("SafeRouteAI", "Consultando ruta segura: ($userGpsLatitude,$userGpsLongitude) -> ($destLatitude,$destLongitude)")
+        service.getSafeRoute(request).enqueue(object : Callback<SafeRouteResponse> {
+            override fun onResponse(call: Call<SafeRouteResponse>, response: Response<SafeRouteResponse>) {
+                val body = response.body()
+                if (response.isSuccessful && body != null) {
+                    Log.i("SafeRouteAI", "Riesgo ${body.overallRisk}, zonas ${body.zonesOnRoute}: ${body.aiMessage}")
+                    showAiAlert(body)
+                } else {
+                    Log.i("SafeRouteAI", "Respuesta no exitosa del AIService: ${response.code()}")
+                }
+            }
+            override fun onFailure(call: Call<SafeRouteResponse>, t: Throwable) {
+                Log.e("SafeRouteAI", "Error consultando AIService: ${t.message}")
+            }
+        })
+    }
+
+    private fun showAiAlert(result: SafeRouteResponse) {
+        val banner = findViewById<com.google.android.material.card.MaterialCardView>(R.id.aiAlertBanner)
+        val stripe = findViewById<View>(R.id.aiAlertStripe)
+        val title = findViewById<TextView>(R.id.aiAlertTitle)
+        val message = findViewById<TextView>(R.id.aiAlertMessage)
+        val close = findViewById<TextView>(R.id.aiAlertClose)
+
+        val riskText: String
+        val colorRes: Int
+        when (result.overallRisk) {
+            "HIGH" -> { riskText = "ALTO"; colorRes = R.color.red }
+            "MEDIUM" -> { riskText = "MEDIO"; colorRes = R.color.orange }
+            "LOW" -> { riskText = "BAJO"; colorRes = R.color.green }
+            else -> { riskText = "SIN INCIDENCIAS"; colorRes = R.color.green }
+        }
+        title.text = "⚠️ Riesgo $riskText en tu ruta (${result.totalIncidentsOnRoute} reportes)"
+        message.text = result.aiMessage ?: ""
+        stripe.setBackgroundColor(resources.getColor(colorRes))
+        close.setOnClickListener { banner.visibility = View.GONE }
+        banner.visibility = View.VISIBLE
+    }
+
     private fun moveToRecentLocation() {
         if((GlobalRecentLocation.latitude != 0.0 || GlobalRecentLocation.longitude != 0.0) && lastRecentLongitude != GlobalRecentLocation.longitude && lastRecentLatitude != GlobalRecentLocation.latitude) {
             moveCamera(GlobalRecentLocation.longitude, GlobalRecentLocation.latitude)
@@ -299,17 +395,24 @@ class MapActivity : AppCompatActivity() {
         }
     }
 
+    // Sesgo de cercanía para el buscador: GPS real del usuario y, si aún no hay
+    // fix, el centro de Lima (mejor que nada: el filtro de país ya limita a Perú).
+    private fun searchProximity(): Point =
+        if (userGpsLatitude != 0.0 || userGpsLongitude != 0.0)
+            Point.fromLngLat(userGpsLongitude, userGpsLatitude)
+        else
+            Point.fromLngLat(-77.0428, -12.0464)
+
     // function to select the suggestion
-    private fun selectSuggestion(suggestion: AddressAutofillSuggestion) {
+    private fun selectSuggestion(suggestion: PlaceAutocompleteSuggestion) {
         lifecycleScope.launchWhenStarted {
-            // ALERTA AddressAutoFill
-            val response = addressAutofill.select(suggestion)
+            val response = placeAutocomplete.select(suggestion)
             response.onValue { result ->
-                Log.i("AddressAutofill SELECTSUGGESTION", "Selected suggestion: $result")
+                Log.i("PlaceAutocomplete SELECTSUGGESTION", "Selected suggestion: $result")
                 // obtaining the point of the selected location
-                coordinatesCurrentLocation = result.suggestion.coordinate!!
-                val firstAddress = result.suggestion.name
-                val secondAddress = result.suggestion.formattedAddress
+                coordinatesCurrentLocation = result.coordinate
+                val firstAddress = result.name
+                val secondAddress = result.address?.formattedAddress ?: suggestion.formattedAddress ?: result.name
 
                 val recentLocation = LocationModel(
                     null,
@@ -321,7 +424,13 @@ class MapActivity : AppCompatActivity() {
 
                 sharedGlobalCoordinates()
                 // showing the result.address
-                showAddressAutofillResult(result)
+                showSelectedPlace(result)
+
+                // IA: consulta la seguridad de la ruta hacia el destino elegido (estilo Waze)
+                checkSafeRoute(
+                    coordinatesCurrentLocation.latitude(),
+                    coordinatesCurrentLocation.longitude()
+                )
 
                 GlobalScope.launch(Dispatchers.IO) {
                     obtainRecentLocations(recentLocation)
@@ -329,27 +438,22 @@ class MapActivity : AppCompatActivity() {
 
 
             }.onError {
-                Log.e("AddressAutofill", "Error selecting suggestion: $it")
+                Log.e("PlaceAutocomplete", "Error selecting suggestion: $it")
             }
         }
     }
 
     // function to show the address in the map
-    private fun showAddressAutofillResult(result: AddressAutofillResult) {
-        val address = result.address
-
-        Log.i("AddressAutofill showAddressAutofillResult", "Address: $address")
+    private fun showSelectedPlace(result: PlaceAutocompleteResult) {
+        Log.i("PlaceAutocomplete showSelectedPlace", "Place: ${result.name}, address: ${result.address}")
 
         // move the camera to the selected location
         moveCamera(coordinatesCurrentLocation.longitude(), coordinatesCurrentLocation.latitude())
         ignoreNextMapIdleEvent = true
         ignoreNextQueryTextUpdate = true
 
-        // set the name of the current location in the text view
-        txtCurrentLocation.text = listOfNotNull(
-            address.houseNumber,
-            address.street
-        ).joinToString()
+        // El nombre del lugar (POI/calle); las direcciones postales de un POI suelen venir vacías
+        txtCurrentLocation.text = result.name
         searchLocation.clearFocus()
 
         // clear the edit text
@@ -482,8 +586,14 @@ class MapActivity : AppCompatActivity() {
         service.getLocations().enqueue(object: Callback<List<Beans.Location>> {
             override fun onResponse(call: Call<List<Beans.Location>>, response: Response<List<Beans.Location>>) {
                 val locations = response.body()
-                Log.d("MapActivity", "Locations: $locations") // Log the locations
+                Log.d("MapActivity", "Locations: ${locations?.size}") // Log the count
                 if (locations != null) {
+                    // Un solo manager para TODOS los marcadores + creación en lote (rendimiento con miles de zonas)
+                    val manager = pointAnnotationManager
+                        ?: mapView.annotations.createPointAnnotationManager()
+                            .also { pointAnnotationManager = it }
+
+                    val options = ArrayList<PointAnnotationOptions>(locations.size)
                     for (location in locations) {
                         if(location.latitude == 0.0 && location.longitude == 0.0) continue
 
@@ -496,8 +606,14 @@ class MapActivity : AppCompatActivity() {
                             "Otro" -> typeReport = R.drawable.other_marker
                         }
 
-                        addMarker(location.latitude, location.longitude, typeReport)
+                        options.add(
+                            PointAnnotationOptions()
+                                .withPoint(Point.fromLngLat(location.longitude, location.latitude))
+                                .withIconImage(markerBitmap(typeReport))
+                                .withIconSize(0.5)
+                        )
                     }
+                    manager.create(options) // una sola llamada para todos los marcadores
                 }
             }
 
@@ -508,18 +624,11 @@ class MapActivity : AppCompatActivity() {
 
     }
 
-    private fun addMarker(latitude: Double, longitude: Double, svgResId: Int) {
-        val drawable = AppCompatResources.getDrawable(this, svgResId)
-        val bitmap = drawableToBitmap(drawable!!)
-
-        val point = Point.fromLngLat(longitude, latitude)
-        val annotationApi = mapView.annotations
-        val pointAnnotationManager = annotationApi.createPointAnnotationManager()
-        val pointAnnotationOptions: PointAnnotationOptions = PointAnnotationOptions()
-            .withPoint(point)
-            .withIconImage(bitmap)
-            .withIconSize(0.5)
-        pointAnnotationManager.create(pointAnnotationOptions)
+    // Devuelve el bitmap del ícono cacheado por tipo (se genera una sola vez por cada drawable).
+    private fun markerBitmap(svgResId: Int): Bitmap {
+        return markerBitmapCache.getOrPut(svgResId) {
+            drawableToBitmap(AppCompatResources.getDrawable(this, svgResId)!!)
+        }
     }
     private fun drawableToBitmap(drawable: Drawable): Bitmap {
         val bitmap = Bitmap.createBitmap(
@@ -550,22 +659,49 @@ class MapActivity : AppCompatActivity() {
         val locationComponentPlugin: LocationComponentPlugin = mapView.location
         locationComponentPlugin.updateSettings {
             enabled = true
-            locationPuck = LocationPuck2D(
-                topImage = null,
-                bearingImage = null,
-                shadowImage = null
-            )
+            pulsingEnabled = true
+            // Puck por defecto (punto azul) para que el usuario vea su ubicación
+            locationPuck = createDefault2DPuck(withBearing = true)
         }
 
         locationComponentPlugin.addOnIndicatorPositionChangedListener { point ->
             val latitude = point.latitude()
             val longitude = point.longitude()
 
+            userGpsLatitude = latitude
+            userGpsLongitude = longitude
+
             if (c == 0) {
                 obtainNamePlace(longitude, latitude)
                 moveCamera(longitude, latitude)
                 sharedGlobalCoordinates()
                 c++
+            }
+        }
+    }
+
+    // Se ejecuta cuando el usuario responde al diálogo de permisos.
+    // Sin esto, al conceder el permiso por primera vez el mapa nunca se centraba
+    // en la ubicación del usuario y se quedaba en la vista global ("el mundo").
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == 1) {
+            val granted = grantResults.isNotEmpty() &&
+                    grantResults[0] == android.content.pm.PackageManager.PERMISSION_GRANTED
+            if (granted) {
+                // El usuario aceptó: reiniciamos el flujo para centrar la cámara en su posición.
+                c = 0
+                locateCurrentPosition()
+            } else {
+                Toast.makeText(
+                    this,
+                    "Necesitas conceder el permiso de ubicación para ver tu posición en el mapa",
+                    Toast.LENGTH_LONG
+                ).show()
             }
         }
     }
@@ -631,6 +767,35 @@ class MapActivity : AppCompatActivity() {
         // disable the information icon next of mapbox logo
         mapView.attribution.updateSettings {
             enabled = false
+        }
+
+        // Habilitar gestos del mapa: zoom (pellizco / doble toque), arrastre, rotación e inclinación
+        mapView.gestures.updateSettings {
+            scrollEnabled = true
+            pinchToZoomEnabled = true
+            doubleTapToZoomInEnabled = true
+            doubleTouchToZoomOutEnabled = true
+            quickZoomEnabled = true
+            rotateEnabled = true
+            pitchEnabled = true
+        }
+
+        // Zoom con la RUEDA del mouse / trackpad (no es un gesto táctil, Mapbox no lo trae por defecto).
+        // Útil en el emulador y en escritorio: hace zoom hacia donde está el cursor.
+        mapView.setOnGenericMotionListener { _, event ->
+            if (event.actionMasked == MotionEvent.ACTION_SCROLL) {
+                val vscroll = event.getAxisValue(MotionEvent.AXIS_VSCROLL)
+                if (vscroll != 0f) {
+                    val zoomActual = mapView.mapboxMap.cameraState.zoom
+                    val nuevoZoom = (zoomActual + if (vscroll > 0) 0.6 else -0.6).coerceIn(0.0, 22.0)
+                    val anclaCursor = com.mapbox.maps.ScreenCoordinate(event.x.toDouble(), event.y.toDouble())
+                    mapView.mapboxMap.setCamera(
+                        CameraOptions.Builder().zoom(nuevoZoom).anchor(anclaCursor).build()
+                    )
+                    return@setOnGenericMotionListener true
+                }
+            }
+            false
         }
     }
 
@@ -762,11 +927,18 @@ class MapActivity : AppCompatActivity() {
                             createNewAlert(location)
                             processedReports.add(location.idReport)
                             nearbyAlertCount++
+                            // Tope de 3 alertas nuevas por pasada: en zonas con muchas zonas rojas
+                            // cercanas (p. ej. UPC Monterrico) evita lanzar cientos de peticiones de
+                            // golpe y colgar la app. Las restantes se procesan en los siguientes ciclos.
+                            if (nearbyAlertCount >= 3) break
                         }
                     }
 
                     Log.i("AlertCheck", "📊 Total de alertas creadas o detectadas en esta pasada: $nearbyAlertCount")
-                    if (nearbyAlertCount > 1) {
+                    // El popup se muestra UNA sola vez por sesión: antes reaparecía en cada
+                    // ciclo en zonas con muchas alertas cercanas y resultaba molesto.
+                    if (nearbyAlertCount > 1 && !multiAlertPopupShown) {
+                        multiAlertPopupShown = true
                         showAlertPopupForMultipleAlerts()
                     }
                 } else {

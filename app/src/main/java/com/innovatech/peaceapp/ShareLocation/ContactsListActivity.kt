@@ -8,6 +8,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Bundle
 import android.provider.ContactsContract
+import android.provider.Settings
 import android.telephony.SmsManager
 import android.text.Editable
 import android.text.TextWatcher
@@ -61,6 +62,7 @@ class ContactsListActivity : AppCompatActivity() {
     private var longitude = ""
     private lateinit var token: String
     private lateinit var appDatabase: AppDatabase
+    private var searchWatcher: TextWatcher? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -116,6 +118,25 @@ class ContactsListActivity : AppCompatActivity() {
 
         editTextListeners(contactList)
         navigationMenu()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // Si el permiso se concedió fuera de la app (p. ej. desde Ajustes), la lista quedó vacía: recárgala.
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED
+            && rvContacts.adapter == contactAdapter && contactAdapter.itemCount == 0) {
+            reloadContacts()
+        }
+    }
+
+    private fun reloadContacts() {
+        val contactList = loadContacts()
+        contactAdapter = Adapter(contactList) { contact, isSelected ->
+            if (isSelected) { selectedContacts.add(contact); checkSelectedContacts() }
+            else { selectedContacts.remove(contact); checkSelectedContacts() }
+        }
+        rvContacts.adapter = contactAdapter
+        editTextListeners(contactList)
     }
 
     private fun favoritesSelected() {
@@ -240,6 +261,18 @@ class ContactsListActivity : AppCompatActivity() {
     }
 
 
+    private fun showGoToSettingsDialog(message: String) {
+        android.app.AlertDialog.Builder(this)
+            .setTitle("Permiso bloqueado")
+            .setMessage(message)
+            .setPositiveButton("Ir a Ajustes") { _, _ ->
+                val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))
+                startActivity(intent)
+            }
+            .setNegativeButton("Cancelar", null)
+            .show()
+    }
+
     private fun initComponents() {
         etSearch = findViewById(R.id.etSearch)
         btnSendLocation = findViewById(R.id.btnSendLocation)
@@ -258,8 +291,28 @@ class ContactsListActivity : AppCompatActivity() {
             if (grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
                 // El usuario aceptó el permiso → intenta nuevamente enviar SMS
                 sendLocationToSelectedContacts()
-            } else {
+            } else if (ActivityCompat.shouldShowRequestPermissionRationale(this, Manifest.permission.SEND_SMS)) {
+                // Rechazado una vez: al volver a tocar "Enviar por SMS" se pedirá de nuevo.
                 Toast.makeText(this, "No se otorgó permiso para enviar SMS", Toast.LENGTH_SHORT).show()
+            } else {
+                showGoToSettingsDialog("Para enviar tu ubicación por SMS, activa el permiso de SMS en Ajustes de la app.")
+            }
+        } else if (requestCode == 1001) {
+            // Permiso de contactos: ahora sí se puede cargar la lista de forma segura.
+            if (grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+                reloadContacts()
+            } else if (ActivityCompat.shouldShowRequestPermissionRationale(this, Manifest.permission.READ_CONTACTS)) {
+                // Rechazado una vez: el sistema aún permite volver a preguntar.
+                android.app.AlertDialog.Builder(this)
+                    .setTitle("Permiso necesario")
+                    .setMessage("PeaceApp necesita acceder a tus contactos para que elijas con quién compartir tu ubicación.")
+                    .setPositiveButton("Reintentar") { _, _ -> askForPermissions() }
+                    .setNegativeButton("Ahora no", null)
+                    .show()
+            } else {
+                // Rechazado con "No volver a preguntar" (o dos veces en Android 11+): el diálogo del
+                // sistema ya no aparecerá nunca; solo se puede habilitar desde Ajustes de la app.
+                showGoToSettingsDialog("Para compartir tu ubicación, activa el permiso de Contactos en Ajustes de la app.")
             }
         }
     }
@@ -357,6 +410,12 @@ class ContactsListActivity : AppCompatActivity() {
     @SuppressLint("Range")
     private fun loadContacts(): List<Contact> {
         val contactList = mutableListOf<Contact>()
+        // Sin el permiso de contactos aún -> devolver lista vacía para evitar SecurityException
+        // (antes la app CRASHEABA al abrir "Compartir" la primera vez). Los contactos se cargan
+        // cuando el usuario concede el permiso (ver onRequestPermissionsResult, requestCode 1001).
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) {
+            return contactList
+        }
         val seenContacts = mutableSetOf<String>()  // Set para rastrear nombres/números únicos
 
         val cursor = contentResolver.query(
@@ -393,7 +452,9 @@ class ContactsListActivity : AppCompatActivity() {
 
 
     private fun editTextListeners(contactList: List<Contact>, isFavorites: Boolean = false) {
-        etSearch.addTextChangedListener(object : TextWatcher {
+        // Quita el watcher anterior: si quedara vivo, seguiría filtrando con la lista vieja (vacía).
+        searchWatcher?.let { etSearch.removeTextChangedListener(it) }
+        searchWatcher = object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {  }
 
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
@@ -406,7 +467,8 @@ class ContactsListActivity : AppCompatActivity() {
 
             override fun afterTextChanged(s: Editable?) { }
 
-        })
+        }
+        etSearch.addTextChangedListener(searchWatcher)
     }
 
     private fun filterContacts(contactList: List<Contact> = emptyList()  , search: String, isFavorites:

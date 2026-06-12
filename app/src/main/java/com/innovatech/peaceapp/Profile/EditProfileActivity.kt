@@ -69,11 +69,18 @@ class EditProfileActivity : AppCompatActivity() {
     private lateinit var email: String
     private lateinit var user: UserProfile
 
-    private val REQUIRED_PERMISSIONS = arrayOf(
-        android.Manifest.permission.CAMERA,
-        android.Manifest.permission.READ_EXTERNAL_STORAGE,
-        android.Manifest.permission.WRITE_EXTERNAL_STORAGE
-    )
+    // En Android 13+ (API 33) READ/WRITE_EXTERNAL_STORAGE se deniegan siempre; se usa READ_MEDIA_IMAGES
+    private val REQUIRED_PERMISSIONS = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+        arrayOf(
+            android.Manifest.permission.CAMERA,
+            android.Manifest.permission.READ_MEDIA_IMAGES
+        )
+    } else {
+        arrayOf(
+            android.Manifest.permission.CAMERA,
+            android.Manifest.permission.READ_EXTERNAL_STORAGE
+        )
+    }
     private val REQUEST_CODE_IMAGE_PICKER = 102
     private val REQUEST_CODE_PERMISSIONS = 101
     private lateinit var cloudinary: Cloudinary

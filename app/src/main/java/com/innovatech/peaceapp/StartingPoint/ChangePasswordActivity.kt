@@ -149,8 +149,9 @@ class ChangePasswordActivity : AppCompatActivity() {
         service.changePassword(UserAuth(email,edtPassword_1.text.toString())).enqueue(object : Callback<UserAuthenticated> {
             override fun onResponse(p0: Call<UserAuthenticated>, response: Response<UserAuthenticated>) {
                     if (response.isSuccessful) {
-                        Toast.makeText(this@ChangePasswordActivity, "Guardando cambios", Toast.LENGTH_LONG).show()
-                        saveUser(user.id, token)
+                        // La contraseña ya fue actualizada por IAM (authentication/change-password).
+                        // UserService (perfil) no guarda contraseñas, por eso no se llama a users/change-password/{id}.
+                        Toast.makeText(this@ChangePasswordActivity, "Contraseña actualizada correctamente", Toast.LENGTH_LONG).show()
                     }
                 }
 
