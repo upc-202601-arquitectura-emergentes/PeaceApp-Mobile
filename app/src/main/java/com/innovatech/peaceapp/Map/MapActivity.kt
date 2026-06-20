@@ -2,11 +2,18 @@ package com.innovatech.peaceapp.Map
 
 import Beans.Location
 import android.animation.ValueAnimator
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
 import android.graphics.Rect
 import android.graphics.drawable.Drawable
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.text.Editable
@@ -15,6 +22,8 @@ import android.util.Log
 import android.view.MotionEvent
 import android.view.View
 import android.view.animation.AccelerateDecelerateInterpolator
+import android.view.inputmethod.InputMethodManager
+import androidx.activity.OnBackPressedCallback
 import android.widget.EditText
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -26,6 +35,7 @@ import androidx.appcompat.content.res.AppCompatResources
 import androidx.cardview.widget.CardView
 import androidx.constraintlayout.widget.ConstraintLayout
 import androidx.core.app.ActivityCompat
+import androidx.core.app.NotificationCompat
 import androidx.core.view.isVisible
 import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.LinearLayoutManager
@@ -53,11 +63,17 @@ import com.innovatech.peaceapp.ShareLocation.ContactsListActivity
 import com.innovatech.peaceapp.StartingPoint.GlobalRecentLocation
 import com.mapbox.geojson.Point
 import com.mapbox.maps.CameraOptions
+import com.mapbox.maps.EdgeInsets
 import com.mapbox.maps.MapView
 import com.mapbox.maps.plugin.animation.camera
 import com.mapbox.maps.plugin.annotation.annotations
 import com.mapbox.maps.plugin.annotation.generated.PointAnnotationManager
 import com.mapbox.maps.plugin.annotation.generated.PointAnnotationOptions
+import com.mapbox.maps.extension.style.layers.properties.generated.IconAnchor
+import com.mapbox.maps.plugin.annotation.generated.PolylineAnnotation
+import com.mapbox.maps.plugin.annotation.generated.PolylineAnnotationManager
+import com.mapbox.maps.plugin.annotation.generated.PolylineAnnotationOptions
+import com.mapbox.maps.plugin.annotation.generated.createPolylineAnnotationManager
 import com.mapbox.maps.plugin.annotation.generated.createPointAnnotationManager
 import com.mapbox.maps.plugin.attribution.attribution
 import com.mapbox.maps.plugin.compass.compass
@@ -82,9 +98,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.GlobalScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.json.JSONObject
 import retrofit2.Call
 import retrofit2.Callback
 import retrofit2.Response
+import java.net.URL
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.sin
@@ -125,7 +143,43 @@ class MapActivity : AppCompatActivity() {
     // Antes se creaba un manager (capa de render) + un bitmap por cada marcador → el mapa colapsaba con miles de zonas.
     private var pointAnnotationManager: PointAnnotationManager? = null
     private val markerBitmapCache = HashMap<Int, Bitmap>()
-    private var multiAlertPopupShown = false // el popup de "alerta en la zona" se muestra una sola vez
+    // Línea de la ruta origen→destino (Directions API); se recolorea según el riesgo de la IA
+    private var routeLineManager: PolylineAnnotationManager? = null
+    private var routeAnnotation: PolylineAnnotation? = null
+    private lateinit var btnCloseSearch: TextView
+    // Panel de ruta estilo Google Maps: modos de viaje con ETA + marcadores inicio/fin
+    private var routeMarkersManager: PointAnnotationManager? = null
+    private lateinit var routePanel: View
+    private lateinit var btnModeWalk: TextView
+    private lateinit var btnModeDrive: TextView
+    private var currentDestination: Point? = null
+    private var currentRouteProfile: String = "walking"
+    private val routeCache = HashMap<String, Pair<List<Point>, Int>>() // perfil -> (puntos, minutos)
+    private var routeRiskColor: String = "#257180"
+    // Punto azul de origen (como Google Maps), generado una sola vez
+    private val originDotBitmap: Bitmap by lazy {
+        val size = (20 * resources.displayMetrics.density).toInt()
+        val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bmp)
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+        val center = size / 2f
+        paint.color = Color.WHITE
+        canvas.drawCircle(center, center, center, paint)
+        paint.color = Color.parseColor("#1A73E8")
+        canvas.drawCircle(center, center, center * 0.68f, paint)
+        bmp
+    }
+    // El vector mide 245x351dp: hay que escalarlo a tamaño de marcador (40dp de alto)
+    private val destinationPinBitmap: Bitmap by lazy {
+        val drawable = AppCompatResources.getDrawable(this, R.drawable.ic_location_with_base)!!
+        val heightPx = (40 * resources.displayMetrics.density).toInt()
+        val widthPx = heightPx * drawable.intrinsicWidth / drawable.intrinsicHeight
+        val bmp = Bitmap.createBitmap(widthPx, heightPx, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bmp)
+        drawable.setBounds(0, 0, widthPx, heightPx)
+        drawable.draw(canvas)
+        bmp
+    }
     private var userId: Int = 0
     private lateinit var email: String
     private lateinit var btnNewReport: LinearLayout
@@ -205,6 +259,53 @@ class MapActivity : AppCompatActivity() {
 
         }
 
+        // Botón ✕ para salir de la búsqueda (limpia texto, oculta resultados y teclado)
+        btnCloseSearch = findViewById(R.id.btnCloseSearch)
+        btnCloseSearch.setOnClickListener { closeSearch() }
+
+        // El botón atrás del sistema también cierra la búsqueda si está abierta
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                if (searchResultsView.isVisible) {
+                    closeSearch()
+                } else {
+                    isEnabled = false
+                    onBackPressedDispatcher.onBackPressed()
+                    isEnabled = true
+                }
+            }
+        })
+
+        // Panel de ruta: cambio de modo de viaje y cierre
+        routePanel = findViewById(R.id.routePanel)
+        btnModeWalk = findViewById(R.id.btnModeWalk)
+        btnModeDrive = findViewById(R.id.btnModeDrive)
+        btnModeWalk.setOnClickListener { setRouteProfile("walking") }
+        btnModeDrive.setOnClickListener { setRouteProfile("driving") }
+        findViewById<TextView>(R.id.btnCloseRoute).setOnClickListener { closeRoute() }
+
+        // Permiso de notificaciones (Android 13+) para las alertas de ruta segura
+        if (Build.VERSION.SDK_INT >= 33 &&
+            ActivityCompat.checkSelfPermission(this, android.Manifest.permission.POST_NOTIFICATIONS)
+            != PackageManager.PERMISSION_GRANTED
+        ) {
+            ActivityCompat.requestPermissions(
+                this,
+                arrayOf(android.Manifest.permission.POST_NOTIFICATIONS),
+                2
+            )
+        }
+
+        // Botón para volver a la ubicación actual del usuario
+        findViewById<ConstraintLayout>(R.id.btnMyLocation).setOnClickListener {
+            if (userGpsLatitude != 0.0 || userGpsLongitude != 0.0) {
+                moveCamera(userGpsLongitude, userGpsLatitude)
+                obtainNamePlace(userGpsLongitude, userGpsLatitude)
+            } else {
+                Toast.makeText(this, "Aún no hay señal GPS", Toast.LENGTH_SHORT).show()
+            }
+        }
+
 
         searchResultsView.initialize(
             SearchResultsView.Configuration(
@@ -249,6 +350,7 @@ class MapActivity : AppCompatActivity() {
                     }
                 }
                 searchResultsView.isVisible = query.isNotEmpty()
+                btnCloseSearch.isVisible = query.isNotEmpty()
             }
 
             override fun beforeTextChanged(s: CharSequence, start: Int, count: Int, after: Int) {
@@ -333,13 +435,156 @@ class MapActivity : AppCompatActivity() {
         })
     }
 
-    private fun showAiAlert(result: SafeRouteResponse) {
-        val banner = findViewById<com.google.android.material.card.MaterialCardView>(R.id.aiAlertBanner)
-        val stripe = findViewById<View>(R.id.aiAlertStripe)
-        val title = findViewById<TextView>(R.id.aiAlertTitle)
-        val message = findViewById<TextView>(R.id.aiAlertMessage)
-        val close = findViewById<TextView>(R.id.aiAlertClose)
+    // ------------------------------------------------------------------
+    // RUTA EN EL MAPA: Directions API origen GPS → destino, estilo Google Maps
+    // (a pie / en auto con ETA, marcadores de inicio y fin)
+    // ------------------------------------------------------------------
+    private fun drawRoute(destination: Point) {
+        if (userGpsLatitude == 0.0 && userGpsLongitude == 0.0) {
+            Log.i("RouteLine", "Sin fix de GPS aún; no se puede trazar la ruta")
+            return
+        }
+        currentDestination = destination
+        routeCache.clear()
+        routeRiskColor = "#257180"
+        btnModeWalk.text = "🚶 …"
+        btnModeDrive.text = "🚗 …"
+        routePanel.isVisible = true
+        updateModeChips()
+        // Pide ambos perfiles: el seleccionado se dibuja, el otro solo llena su ETA
+        loadRoute("walking")
+        loadRoute("driving")
+    }
 
+    private fun loadRoute(profile: String) {
+        val destination = currentDestination ?: return
+        val origin = Point.fromLngLat(userGpsLongitude, userGpsLatitude)
+        lifecycleScope.launch(Dispatchers.IO) {
+            try {
+                val url = "https://api.mapbox.com/directions/v5/mapbox/$profile/" +
+                        "${origin.longitude()},${origin.latitude()};" +
+                        "${destination.longitude()},${destination.latitude()}" +
+                        "?geometries=geojson&overview=full" +
+                        "&access_token=${getString(R.string.mapbox_access_token)}"
+                val body = URL(url).readText()
+                val routes = JSONObject(body).getJSONArray("routes")
+                if (routes.length() == 0) {
+                    Log.i("RouteLine", "Directions no devolvió rutas ($profile)")
+                    return@launch
+                }
+                val route = routes.getJSONObject(0)
+                val minutes = (route.getDouble("duration") / 60).toInt().coerceAtLeast(1)
+                val coords = route.getJSONObject("geometry").getJSONArray("coordinates")
+                val points = ArrayList<Point>(coords.length())
+                for (i in 0 until coords.length()) {
+                    val c = coords.getJSONArray(i)
+                    points.add(Point.fromLngLat(c.getDouble(0), c.getDouble(1)))
+                }
+                withContext(Dispatchers.Main) {
+                    // si mientras tanto eligió otro destino, descarta esta respuesta
+                    if (destination != currentDestination) return@withContext
+                    routeCache[profile] = points to minutes
+                    if (profile == "walking") btnModeWalk.text = "🚶 $minutes min"
+                    else btnModeDrive.text = "🚗 $minutes min"
+                    if (profile == currentRouteProfile) showRouteLine(points)
+                }
+            } catch (e: Exception) {
+                Log.e("RouteLine", "Error trazando la ruta ($profile): ${e.message}")
+            }
+        }
+    }
+
+    private fun setRouteProfile(profile: String) {
+        if (currentRouteProfile == profile) return
+        currentRouteProfile = profile
+        updateModeChips()
+        val cached = routeCache[profile]
+        if (cached != null) showRouteLine(cached.first) else loadRoute(profile)
+    }
+
+    private fun updateModeChips() {
+        val walkSelected = currentRouteProfile == "walking"
+        btnModeWalk.setBackgroundResource(
+            if (walkSelected) R.drawable.chip_route_selected else R.drawable.chip_route_unselected
+        )
+        btnModeWalk.setTextColor(resources.getColor(if (walkSelected) R.color.white else R.color.black))
+        btnModeDrive.setBackgroundResource(
+            if (!walkSelected) R.drawable.chip_route_selected else R.drawable.chip_route_unselected
+        )
+        btnModeDrive.setTextColor(resources.getColor(if (!walkSelected) R.color.white else R.color.black))
+    }
+
+    private fun showRouteLine(points: List<Point>) {
+        if (points.isEmpty()) return
+        val manager = routeLineManager
+            ?: mapView.annotations.createPolylineAnnotationManager().also { routeLineManager = it }
+        manager.deleteAll()
+        routeAnnotation = manager.create(
+            PolylineAnnotationOptions()
+                .withPoints(points)
+                .withLineColor(routeRiskColor)
+                .withLineWidth(6.0)
+                .withLineOpacity(0.9)
+        )
+
+        // Marcadores de inicio (punto azul) y destino (pin), como Google Maps
+        val markers = routeMarkersManager
+            ?: mapView.annotations.createPointAnnotationManager().also { routeMarkersManager = it }
+        markers.deleteAll()
+        markers.create(
+            PointAnnotationOptions()
+                .withPoint(points.first())
+                .withIconImage(originDotBitmap)
+        )
+        markers.create(
+            PointAnnotationOptions()
+                .withPoint(points.last())
+                .withIconImage(destinationPinBitmap)
+                .withIconAnchor(IconAnchor.BOTTOM)
+        )
+        // El pin central fijo confunde mientras hay una ruta activa
+        mapPin.visibility = View.INVISIBLE
+
+        // Encuadra la ruta completa; si el cálculo falla, la cámara ya quedó en el destino
+        try {
+            val camera = mapView.mapboxMap.cameraForCoordinates(
+                points,
+                CameraOptions.Builder().build(),
+                EdgeInsets(300.0, 120.0, 750.0, 120.0),
+                null,
+                null
+            )
+            mapView.camera.easeTo(camera)
+            ignoreNextMapIdleEvent = true
+        } catch (e: Exception) {
+            Log.e("RouteLine", "No se pudo encuadrar la ruta: ${e.message}")
+        }
+    }
+
+    // Quita la ruta del mapa y oculta el panel (✕ del panel de ruta)
+    private fun closeRoute() {
+        routeLineManager?.deleteAll()
+        routeMarkersManager?.deleteAll()
+        routeAnnotation = null
+        currentDestination = null
+        routeCache.clear()
+        routePanel.isVisible = false
+        mapPin.visibility = View.VISIBLE
+    }
+
+    // Cierra la búsqueda: limpia el texto, oculta resultados y teclado, colapsa la caja
+    private fun closeSearch() {
+        ignoreNextQueryTextUpdate = true
+        searchLocation.text.clear()
+        searchLocation.clearFocus()
+        searchResultsView.isVisible = false
+        btnCloseSearch.isVisible = false
+        val imm = getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager
+        imm.hideSoftInputFromWindow(searchLocation.windowToken, 0)
+        collapseSearchBox()
+    }
+
+    private fun showAiAlert(result: SafeRouteResponse) {
         val riskText: String
         val colorRes: Int
         when (result.overallRisk) {
@@ -348,8 +593,80 @@ class MapActivity : AppCompatActivity() {
             "LOW" -> { riskText = "BAJO"; colorRes = R.color.green }
             else -> { riskText = "SIN INCIDENCIAS"; colorRes = R.color.green }
         }
-        title.text = "⚠️ Riesgo $riskText en tu ruta (${result.totalIncidentsOnRoute} reportes)"
-        message.text = result.aiMessage ?: ""
+
+        // Recolorea la línea de la ruta según el riesgo que devolvió la IA
+        // (se guarda para que el color sobreviva al cambiar de modo de viaje)
+        routeRiskColor = when (result.overallRisk) {
+            "HIGH" -> "#E53935"
+            "MEDIUM" -> "#FB8C00"
+            else -> "#43A047"
+        }
+        routeAnnotation?.let {
+            it.lineColorString = routeRiskColor
+            routeLineManager?.update(it)
+        }
+
+        val title = "⚠️ Riesgo $riskText en tu ruta (${result.totalIncidentsOnRoute} reportes)"
+        val text = result.aiMessage ?: ""
+
+        // Notificación del sistema (heads-up); si el permiso está denegado, banner in-app
+        if (Build.VERSION.SDK_INT >= 33 &&
+            ActivityCompat.checkSelfPermission(this, android.Manifest.permission.POST_NOTIFICATIONS)
+            != PackageManager.PERMISSION_GRANTED
+        ) {
+            showAiBanner(title, text, colorRes)
+            return
+        }
+        sendSafeRouteNotification(title, text, colorRes)
+    }
+
+    private fun sendSafeRouteNotification(title: String, text: String, colorRes: Int) {
+        val channelId = "safe_route_alerts"
+        val nm = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val channel = NotificationChannel(
+                channelId,
+                "Alertas de ruta segura",
+                NotificationManager.IMPORTANCE_HIGH
+            )
+            channel.description = "Avisos de riesgo en tu ruta según los reportes de la zona"
+            nm.createNotificationChannel(channel)
+        }
+
+        // Al tocar la notificación vuelve al mapa (sin recrear la actividad)
+        val intent = Intent(this, MapActivity::class.java).apply {
+            putExtra("token", token)
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val pending = PendingIntent.getActivity(
+            this, 0, intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val notification = NotificationCompat.Builder(this, channelId)
+            .setSmallIcon(R.drawable.ic_location)
+            .setContentTitle(title)
+            .setContentText(text)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+            .setColor(resources.getColor(colorRes))
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setAutoCancel(true)
+            .setContentIntent(pending)
+            .build()
+
+        nm.notify(1001, notification)
+    }
+
+    // Fallback in-app cuando el usuario no concedió el permiso de notificaciones
+    private fun showAiBanner(titleText: String, messageText: String, colorRes: Int) {
+        val banner = findViewById<com.google.android.material.card.MaterialCardView>(R.id.aiAlertBanner)
+        val stripe = findViewById<View>(R.id.aiAlertStripe)
+        val title = findViewById<TextView>(R.id.aiAlertTitle)
+        val message = findViewById<TextView>(R.id.aiAlertMessage)
+        val close = findViewById<TextView>(R.id.aiAlertClose)
+
+        title.text = titleText
+        message.text = messageText
         stripe.setBackgroundColor(resources.getColor(colorRes))
         close.setOnClickListener { banner.visibility = View.GONE }
         banner.visibility = View.VISIBLE
@@ -425,6 +742,9 @@ class MapActivity : AppCompatActivity() {
                 sharedGlobalCoordinates()
                 // showing the result.address
                 showSelectedPlace(result)
+
+                // Dibuja la ruta a pie origen(GPS)→destino sobre el mapa
+                drawRoute(result.coordinate)
 
                 // IA: consulta la seguridad de la ruta hacia el destino elegido (estilo Waze)
                 checkSafeRoute(
@@ -935,12 +1255,8 @@ class MapActivity : AppCompatActivity() {
                     }
 
                     Log.i("AlertCheck", "📊 Total de alertas creadas o detectadas en esta pasada: $nearbyAlertCount")
-                    // El popup se muestra UNA sola vez por sesión: antes reaparecía en cada
-                    // ciclo en zonas con muchas alertas cercanas y resultaba molesto.
-                    if (nearbyAlertCount > 1 && !multiAlertPopupShown) {
-                        multiAlertPopupShown = true
-                        showAlertPopupForMultipleAlerts()
-                    }
+                    // El popup "Alerta Detectada" se eliminó: interrumpía el uso del mapa.
+                    // Las alertas se siguen registrando en el backend y alimentan el contador.
                 } else {
                     Log.w("AlertCheck", "⚠️ No se recibieron ubicaciones del backend.")
                 }
@@ -1031,14 +1347,6 @@ class MapActivity : AppCompatActivity() {
         })
     }
 
-    // Function to show a popup when multiple alerts are detected
-    private fun showAlertPopupForMultipleAlerts() {
-        val alertDialog = android.app.AlertDialog.Builder(this)
-        alertDialog.setTitle("Alerta Detectada")
-        alertDialog.setMessage("Se ha detectado una alerta en la zona.")
-        alertDialog.setPositiveButton("OK") { dialog, _ -> dialog.dismiss() }
-        alertDialog.show()
-    }
     private fun postAlert(alertSchema: AlertSchema) {
         val service = RetrofitClient.getClient(token)
 

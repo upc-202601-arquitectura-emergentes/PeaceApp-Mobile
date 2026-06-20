@@ -63,3 +63,7 @@ google-services.json
 
 # Android Profiling
 *.hprof
+# Secretos de API (NO subir) — usar los .example como plantilla
+app/src/main/res/values/mapbox_access_token.xml
+app/src/main/res/values/cloudinary_api_key.xml
+app/src/main/res/values/cloudinary_api_secret.xml

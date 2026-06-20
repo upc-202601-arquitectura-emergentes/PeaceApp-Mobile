@@ -1,4 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<resources xmlns:tools="http://schemas.android.com/tools">
-    <string name="cloudinary_api_key" translatable="false" tools:ignore="UnusedResources">875781711424372</string>
-</resources>

@@ -56,20 +56,8 @@ class NewReportActivity : AppCompatActivity() {
     private lateinit var imgBitmap: Bitmap
     private var userId: Int = 0
 
-    private val REQUEST_CODE_PERMISSIONS = 101
+    private val REQUEST_CODE_CAMERA_PERMISSION = 101
     private val REQUEST_CODE_IMAGE_PICKER = 102
-    // En Android 13+ (API 33) READ/WRITE_EXTERNAL_STORAGE se deniegan siempre; se usa READ_MEDIA_IMAGES
-    private val REQUIRED_PERMISSIONS = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
-        arrayOf(
-            android.Manifest.permission.CAMERA,
-            android.Manifest.permission.READ_MEDIA_IMAGES
-        )
-    } else {
-        arrayOf(
-            android.Manifest.permission.CAMERA,
-            android.Manifest.permission.READ_EXTERNAL_STORAGE
-        )
-    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -221,17 +209,7 @@ class NewReportActivity : AppCompatActivity() {
 
     private fun saveImageEvidence() {
         imgMoreEvidence.setOnClickListener {
-            requestPermissions()
-        }
-    }
-
-    private fun requestPermissions() {
-        if (REQUIRED_PERMISSIONS.all {
-                ContextCompat.checkSelfPermission(this, it) == PackageManager.PERMISSION_GRANTED
-            }) {
             openImageOptions()
-        } else {
-            ActivityCompat.requestPermissions(this, REQUIRED_PERMISSIONS, REQUEST_CODE_PERMISSIONS)
         }
     }
 
@@ -241,9 +219,9 @@ class NewReportActivity : AppCompatActivity() {
         grantResults: IntArray
     ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        if (requestCode == REQUEST_CODE_PERMISSIONS) {
+        if (requestCode == REQUEST_CODE_CAMERA_PERMISSION) {
             if (grantResults.all { it == PackageManager.PERMISSION_GRANTED }) {
-                openImageOptions()
+                openCamera()
             } else {
                 Toast.makeText(this, "Permissions not granted", Toast.LENGTH_SHORT).show()
             }
@@ -256,11 +234,25 @@ class NewReportActivity : AppCompatActivity() {
         builder.setTitle("Select Image From")
         builder.setItems(options) { _, which ->
             when (which) {
-                0 -> openCamera()
+                0 -> openCameraWithPermission()
                 1 -> openGallery()
             }
         }
         builder.show()
+    }
+
+    private fun openCameraWithPermission() {
+        if (ContextCompat.checkSelfPermission(this, android.Manifest.permission.CAMERA)
+            == PackageManager.PERMISSION_GRANTED
+        ) {
+            openCamera()
+        } else {
+            ActivityCompat.requestPermissions(
+                this,
+                arrayOf(android.Manifest.permission.CAMERA),
+                REQUEST_CODE_CAMERA_PERMISSION
+            )
+        }
     }
 
     private fun openCamera() {
@@ -269,7 +261,12 @@ class NewReportActivity : AppCompatActivity() {
     }
 
     private fun openGallery() {
-        val intent = Intent(Intent.ACTION_PICK, MediaStore.Images.Media.EXTERNAL_CONTENT_URI)
+        // Photo Picker en Android 13+: no requiere permisos de almacenamiento
+        val intent = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+            Intent(MediaStore.ACTION_PICK_IMAGES)
+        } else {
+            Intent(Intent.ACTION_PICK, MediaStore.Images.Media.EXTERNAL_CONTENT_URI)
+        }
         startActivityForResult(intent, REQUEST_CODE_IMAGE_PICKER)
     }
 
@@ -309,7 +306,7 @@ class NewReportActivity : AppCompatActivity() {
 
         return withContext(Dispatchers.IO) {
             val result = cloudinary.uploader().upload(file, ObjectUtils.emptyMap())
-            result["url"].toString()
+            result["secure_url"].toString()
         }
     }
 

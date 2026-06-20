@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Copia este archivo a "mapbox_access_token.xml" y reemplaza el placeholder por tu
+  token PÚBLICO de Mapbox (empieza con pk.). Obténlo en https://account.mapbox.com/
+  El archivo real está en .gitignore: NO lo subas al repositorio.
+-->
+<resources xmlns:tools="http://schemas.android.com/tools">
+    <string name="mapbox_access_token" translatable="false" tools:ignore="UnusedResources">pk.YOUR_MAPBOX_PUBLIC_TOKEN_HERE</string>
+</resources>

@@ -252,9 +252,11 @@ class ContactsListActivity : AppCompatActivity() {
         }
 
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.SEND_SMS) != PackageManager.PERMISSION_GRANTED) {
-            ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.SEND_SMS), 1002)
+            permissionsNeeded.add(Manifest.permission.SEND_SMS)
         }
 
+        // Una sola llamada para ambos permisos: dos requestPermissions seguidos hacen que el
+        // sistema cancele uno (callback con grantResults vacío) y eso se confundía con un rechazo.
         if (permissionsNeeded.isNotEmpty()) {
             ActivityCompat.requestPermissions(this, permissionsNeeded.toTypedArray(), 1001)
         }
@@ -287,8 +289,11 @@ class ContactsListActivity : AppCompatActivity() {
     }
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        // grantResults vacío = el sistema canceló la petición; NO es un rechazo del usuario.
+        if (grantResults.isEmpty()) return
+
         if (requestCode == 1002) {
-            if (grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+            if (grantResults[0] == PackageManager.PERMISSION_GRANTED) {
                 // El usuario aceptó el permiso → intenta nuevamente enviar SMS
                 sendLocationToSelectedContacts()
             } else if (ActivityCompat.shouldShowRequestPermissionRationale(this, Manifest.permission.SEND_SMS)) {
@@ -298,8 +303,12 @@ class ContactsListActivity : AppCompatActivity() {
                 showGoToSettingsDialog("Para enviar tu ubicación por SMS, activa el permiso de SMS en Ajustes de la app.")
             }
         } else if (requestCode == 1001) {
-            // Permiso de contactos: ahora sí se puede cargar la lista de forma segura.
-            if (grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+            // Petición combinada (contactos + SMS): localiza el resultado de contactos por nombre.
+            val contactsIndex = permissions.indexOf(Manifest.permission.READ_CONTACTS)
+            if (contactsIndex == -1 || contactsIndex >= grantResults.size) return
+
+            if (grantResults[contactsIndex] == PackageManager.PERMISSION_GRANTED) {
+                // Ahora sí se puede cargar la lista de forma segura.
                 reloadContacts()
             } else if (ActivityCompat.shouldShowRequestPermissionRationale(this, Manifest.permission.READ_CONTACTS)) {
                 // Rechazado una vez: el sistema aún permite volver a preguntar.
@@ -314,6 +323,7 @@ class ContactsListActivity : AppCompatActivity() {
                 // sistema ya no aparecerá nunca; solo se puede habilitar desde Ajustes de la app.
                 showGoToSettingsDialog("Para compartir tu ubicación, activa el permiso de Contactos en Ajustes de la app.")
             }
+            // El rechazo de SMS aquí no bloquea nada: se vuelve a pedir al tocar "Enviar por SMS".
         }
     }
 
