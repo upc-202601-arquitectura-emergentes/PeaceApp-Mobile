@@ -168,7 +168,7 @@ class EditProfileActivity : AppCompatActivity() {
         etSurname.setText(user.lastname)
         etPhone.setText(user.phonenumber)
         tvEmail.text = user.email
-        Picasso.get().load(user.profileImage).into(ivProfileImage)
+        user.profileImage.takeUnless { it.isNullOrBlank() }?.let { Picasso.get().load(it).into(ivProfileImage) }
     }
 
     private fun initListeners() {

@@ -60,6 +60,7 @@ import com.innovatech.peaceapp.Profile.Beans.UserProfile
 import com.innovatech.peaceapp.Profile.MainProfileActivity
 import com.innovatech.peaceapp.R
 import com.innovatech.peaceapp.ShareLocation.ContactsListActivity
+import com.innovatech.peaceapp.Sos.SosSender
 import com.innovatech.peaceapp.StartingPoint.GlobalRecentLocation
 import com.mapbox.geojson.Point
 import com.mapbox.maps.CameraOptions
@@ -210,6 +211,7 @@ class MapActivity : AppCompatActivity() {
         // Un solo setContentView: inflar el layout dos veces creaba dos MapView,
         // y el MapView "fantasma" bloqueaba los gestos (zoom/arrastre) del visible.
         setContentView(R.layout.activity_map)
+        findViewById<View>(R.id.btnSos).setOnClickListener { dispararSos() }
         handler = Handler()
         handler.post(proximityCheckRunnable)
         // Example function that updates the alert counter
@@ -284,16 +286,13 @@ class MapActivity : AppCompatActivity() {
         btnModeDrive.setOnClickListener { setRouteProfile("driving") }
         findViewById<TextView>(R.id.btnCloseRoute).setOnClickListener { closeRoute() }
 
-        // Permiso de notificaciones (Android 13+) para las alertas de ruta segura
-        if (Build.VERSION.SDK_INT >= 33 &&
-            ActivityCompat.checkSelfPermission(this, android.Manifest.permission.POST_NOTIFICATIONS)
-            != PackageManager.PERMISSION_GRANTED
+        // Primero la ubicación (la pide locateCurrentPosition); las notificaciones se piden después.
+        // Android atiende un solo diálogo de permisos a la vez: pedirlos juntos hacía que se perdiera el de ubicación
+        // y el mapa se quedaba en la vista del planeta.
+        if (ActivityCompat.checkSelfPermission(this, android.Manifest.permission.ACCESS_FINE_LOCATION)
+            == PackageManager.PERMISSION_GRANTED
         ) {
-            ActivityCompat.requestPermissions(
-                this,
-                arrayOf(android.Manifest.permission.POST_NOTIFICATIONS),
-                2
-            )
+            requestNotificationsIfNeeded()
         }
 
         // Botón para volver a la ubicación actual del usuario
@@ -691,7 +690,7 @@ class MapActivity : AppCompatActivity() {
                     Response<UserProfile>) {
                         val userProfile = response.body()
                         if (userProfile != null) {
-                            Picasso.get().load(userProfile.profileImage).into(userPhoto)
+                            userProfile.profileImage.takeUnless { it.isNullOrBlank() }?.let { Picasso.get().load(it).into(userPhoto) }
                         }
                     }
 
@@ -1009,6 +1008,13 @@ class MapActivity : AppCompatActivity() {
         grantResults: IntArray
     ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == REQUEST_SOS_SMS) {
+            if (grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+                dispararSos()
+            } else {
+                avisarSos("El SOS NO se envió", "Falta el permiso de SMS. Actívalo en los ajustes de la app o llama al 105.")
+            }
+        }
         if (requestCode == 1) {
             val granted = grantResults.isNotEmpty() &&
                     grantResults[0] == android.content.pm.PackageManager.PERMISSION_GRANTED
@@ -1023,6 +1029,77 @@ class MapActivity : AppCompatActivity() {
                     Toast.LENGTH_LONG
                 ).show()
             }
+            // Ya respondió la ubicación: ahora sí, el diálogo de notificaciones
+            requestNotificationsIfNeeded()
+        }
+    }
+
+    // ==================== HU-09: SOS de un toque ====================
+    private val REQUEST_SOS_SMS = 3
+    private var sosEnCurso = false
+
+    private fun dispararSos() {
+        if (sosEnCurso) return
+        if (ActivityCompat.checkSelfPermission(this, android.Manifest.permission.SEND_SMS)
+            != PackageManager.PERMISSION_GRANTED
+        ) {
+            ActivityCompat.requestPermissions(this, arrayOf(android.Manifest.permission.SEND_SMS), REQUEST_SOS_SMS)
+            return
+        }
+        sosEnCurso = true
+        lifecycleScope.launch {
+            // Contactos de confianza = favoritos guardados en el dispositivo
+            val telefonos = withContext(Dispatchers.IO) {
+                AppDatabase.getDatabase(this@MapActivity).contactDAO().getAll().mapNotNull { it.phone }
+            }
+            if (telefonos.isEmpty()) {
+                sosEnCurso = false
+                avisarSos(
+                    "El SOS NO se envió",
+                    "No tienes contactos de confianza. En Compartir, selecciónalos y agrégalos a favoritos.",
+                    irAContactos = true
+                )
+                return@launch
+            }
+            // Solo el GPS real: la posición guardada puede ser un destino buscado
+            val sinUbicacion = userGpsLatitude == 0.0 && userGpsLongitude == 0.0
+            Toast.makeText(this@MapActivity, "Enviando SOS…", Toast.LENGTH_SHORT).show()
+            SosSender(this@MapActivity).enviar(telefonos, SosSender.mensaje(userGpsLatitude, userGpsLongitude)) { enviados, total ->
+                sosEnCurso = false
+                val detalle = if (sinUbicacion) "sin tu ubicación (no había señal GPS)" else "con tu ubicación"
+                when {
+                    enviados == 0 -> avisarSos("El SOS NO se envió", "No se pudo enviar el SMS. Llama a tu contacto o al 105.")
+                    enviados < total -> avisarSos("SOS enviado en parte", "Salió a $enviados de $total contactos, $detalle.")
+                    else -> avisarSos("SOS enviado", "Salió a $enviados contacto(s), $detalle.")
+                }
+            }
+        }
+    }
+
+    private fun avisarSos(titulo: String, texto: String, irAContactos: Boolean = false) {
+        if (isFinishing || isDestroyed) {
+            Toast.makeText(applicationContext, "$titulo. $texto", Toast.LENGTH_LONG).show()
+            return
+        }
+        val dialogo = android.app.AlertDialog.Builder(this)
+            .setTitle(titulo)
+            .setMessage(texto)
+            .setPositiveButton("Entendido", null)
+        if (irAContactos) {
+            dialogo.setNeutralButton("Agregar contactos") { _, _ ->
+                startActivity(Intent(this, ContactsListActivity::class.java).putExtra("token", token))
+            }
+        }
+        dialogo.show()
+    }
+
+    /** Permiso de notificaciones (Android 13+) para las alertas de ruta segura. */
+    private fun requestNotificationsIfNeeded() {
+        if (Build.VERSION.SDK_INT >= 33 &&
+            ActivityCompat.checkSelfPermission(this, android.Manifest.permission.POST_NOTIFICATIONS)
+            != PackageManager.PERMISSION_GRANTED
+        ) {
+            ActivityCompat.requestPermissions(this, arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 2)
         }
     }
 

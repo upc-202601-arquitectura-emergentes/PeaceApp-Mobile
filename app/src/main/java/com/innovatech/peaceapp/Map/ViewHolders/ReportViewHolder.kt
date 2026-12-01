@@ -1,5 +1,7 @@
 package com.innovatech.peaceapp.Map.ViewHolders
 
+import com.innovatech.peaceapp.ImageUrl
+
 import android.content.Intent
 import android.view.View
 import android.widget.ImageView
@@ -66,7 +68,7 @@ class ReportViewHolder(view: View) : RecyclerView.ViewHolder(view) {
             reportImg.visibility = View.VISIBLE
 
             Picasso.get()
-                .load(reportModel.imageUrl)
+                .load(ImageUrl.resolve(reportModel.imageUrl))
                 .resize(300, 300)
                 .centerCrop()
                 .into(reportImg)

@@ -1,5 +1,7 @@
 package com.innovatech.peaceapp.Alert.Adapters
 
+import com.innovatech.peaceapp.ImageUrl
+
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
@@ -41,7 +43,7 @@ class AlertAdapter(private val alerts: List<Alert>, private val onClick: (Alert)
 
             // Load image using Picasso
             alert.imageUrl?.let {
-                Picasso.get().load(it).into(imgReport)
+                Picasso.get().load(ImageUrl.resolve(it)).into(imgReport)
             } ?: run {
                 imgReport.setImageResource(R.drawable.image_report_not_found) // Default image if not available
             }

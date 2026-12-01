@@ -1,5 +1,7 @@
 package com.innovatech.peaceapp.Map
 
+import com.innovatech.peaceapp.ImageUrl
+
 import android.app.Dialog
 import android.content.Intent
 import android.media.Image
@@ -274,7 +276,7 @@ class ReportDetailActivity : AppCompatActivity() {
         } else {
             imgReporte.visibility = View.VISIBLE
             txtRejectionReason.visibility = View.GONE
-            Picasso.get().load(report.imageUrl)
+            Picasso.get().load(ImageUrl.resolve(report.imageUrl))
                 .resize(300, 300)
                 .centerCrop().into(imgReporte)
         }

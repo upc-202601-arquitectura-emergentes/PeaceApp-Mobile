@@ -136,7 +136,7 @@ class MainProfileActivity : AppCompatActivity() {
                             tvEmail.text = userProfile.email
                             tvPhone.text = userProfile.phonenumber
 
-                            Picasso.get().load(userProfile.profileImage).into(ivProfileImage)
+                            userProfile.profileImage.takeUnless { it.isNullOrBlank() }?.let { Picasso.get().load(it).into(ivProfileImage) }
 
                             user = UserProfile(
                                 userProfile.id,

@@ -1,5 +1,10 @@
 package com.innovatech.peaceapp.Map.Interfaces
 
+import okhttp3.MultipartBody
+import retrofit2.http.Multipart
+import retrofit2.http.Part
+import com.innovatech.peaceapp.Map.Beans.ImageUploadResponse
+
 import Beans.Location
 import Beans.LocationSchema
 import ReportSchema
@@ -39,6 +44,11 @@ interface PlaceHolder {
 
     @POST("api/v1/reports")
     fun postReport(@Body report: ReportSchema): Call<Report>
+
+    // Evidencia fotográfica: se guarda en el backend (sin Cloudinary)
+    @Multipart
+    @POST("api/v1/reports/images")
+    fun uploadReportImage(@Part file: MultipartBody.Part): Call<ImageUploadResponse>
 
     @DELETE("api/v1/reports/{id}")
     fun deleteReport(@Path("id") id: Int): Call<Void>

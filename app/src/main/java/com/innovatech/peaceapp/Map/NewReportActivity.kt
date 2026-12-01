@@ -20,8 +20,10 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
-import com.cloudinary.Cloudinary
-import com.cloudinary.utils.ObjectUtils
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.MultipartBody
+import okhttp3.RequestBody.Companion.toRequestBody
+import java.io.ByteArrayOutputStream
 import com.google.android.material.bottomnavigation.BottomNavigationView
 import com.innovatech.peaceapp.DB.AppDatabase
 import com.innovatech.peaceapp.DB.Entities.LocationModel
@@ -52,7 +54,6 @@ class NewReportActivity : AppCompatActivity() {
     private lateinit var btnCancel: Button
     private lateinit var progressBar: ProgressBar
     private lateinit var viewOverlay: View
-    private lateinit var cloudinary: Cloudinary
     private lateinit var imgBitmap: Bitmap
     private var userId: Int = 0
 
@@ -87,7 +88,6 @@ class NewReportActivity : AppCompatActivity() {
         txtLocation.hint = currentLocation
         txtTypeReport.text = typeReport
 
-        configCloudinary()
         saveImageEvidence()
         navigationMenu()
 
@@ -101,30 +101,16 @@ class NewReportActivity : AppCompatActivity() {
             progressBar.visibility = View.VISIBLE
             viewOverlay.visibility = View.VISIBLE
 
-            val title = edtTitle.text.toString()
-            val detail = edtDetail.text.toString()
+            // HU-02: basta con el tipo. Sin título, se usa el nombre del tipo.
+            val title = edtTitle.text.toString().trim().ifEmpty { typeReport }.take(50)
+            val detail = edtDetail.text.toString().trim()
 
-            if (validateFields(title, detail)) {
-                lifecycleScope.launch {
-                    saveReport(title, detail, latitude, longitude, typeReport, currentLocation)
-                    progressBar.visibility = View.GONE
-                    viewOverlay.visibility = View.GONE
-                }
-            } else {
+            lifecycleScope.launch {
+                saveReport(title, detail, latitude, longitude, typeReport, currentLocation)
                 progressBar.visibility = View.GONE
                 viewOverlay.visibility = View.GONE
             }
         }
-    }
-
-    private fun configCloudinary() {
-        cloudinary = Cloudinary(
-            ObjectUtils.asMap(
-                "cloud_name", "dqawjz3ih",
-                "api_key", getString(R.string.cloudinary_api_key),
-                "api_secret", getString(R.string.cloudinary_api_secret)
-            )
-        )
     }
 
     // ✅ Traducción a Enum backend
@@ -133,7 +119,7 @@ class NewReportActivity : AppCompatActivity() {
             "robo" -> "ROBBERY"
             "acoso" -> "HARASSMENT"
             "accidente" -> "ACCIDENT"
-            "zona oscura" -> "DARK_AREA"
+            "zona oscura", "falta de iluminación", "oscuridad" -> "DARK_AREA"
             else -> "OTHER"
         }
     }
@@ -163,14 +149,14 @@ class NewReportActivity : AppCompatActivity() {
 
         val safeLocation = if (currentLocation.isBlank()) "Unknown location" else currentLocation
 
-        // 📸 Subir imagen a Cloudinary
-        val urlImage = uploadImage()
-        if (urlImage.isNullOrEmpty()) {
-            showIncorrectSignUpDialog("Error subiendo la imagen. Intenta nuevamente.")
-            return
+        // 📸 HU-03: la foto es opcional y el envío no depende de ella
+        var urlImage: String? = null
+        if (this::imgBitmap.isInitialized) {
+            urlImage = uploadImage()?.ifEmpty { null }
+            if (urlImage == null) {
+                Toast.makeText(this, "No se pudo subir la foto; el reporte se envía sin ella", Toast.LENGTH_LONG).show()
+            }
         }
-
-        Log.i("URL cloudinary", urlImage.toString())
 
         // 📨 Crear objeto del reporte con datos válidos
         val report = ReportSchema(
@@ -223,15 +209,15 @@ class NewReportActivity : AppCompatActivity() {
             if (grantResults.all { it == PackageManager.PERMISSION_GRANTED }) {
                 openCamera()
             } else {
-                Toast.makeText(this, "Permissions not granted", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, "Permisos no concedidos", Toast.LENGTH_SHORT).show()
             }
         }
     }
 
     private fun openImageOptions() {
-        val options = arrayOf("Camera", "Gallery")
+        val options = arrayOf("Tomar foto", "Elegir de la galería")
         val builder = AlertDialog.Builder(this)
-        builder.setTitle("Select Image From")
+        builder.setTitle("Adjuntar evidencia")
         builder.setItems(options) { _, which ->
             when (which) {
                 0 -> openCameraWithPermission()
@@ -283,7 +269,7 @@ class NewReportActivity : AppCompatActivity() {
     }
 
     private fun showImgPreviewFromUri(imageUri: Uri) {
-        val bitmap = BitmapFactory.decodeStream(contentResolver.openInputStream(imageUri))
+        val bitmap = decodeScaled(imageUri, 1600) ?: return
         imgEvidence.setImageBitmap(bitmap)
         imgBitmap = bitmap
     }
@@ -293,33 +279,38 @@ class NewReportActivity : AppCompatActivity() {
         imgBitmap = bitmap
     }
 
-    private suspend fun uploadImage(): String? {
-        if (!this::imgBitmap.isInitialized) {
-            Toast.makeText(this, "No image selected", Toast.LENGTH_SHORT).show()
-            return null
-        }
-
-        val file = File(getExternalFilesDir(Environment.DIRECTORY_PICTURES), "temp.jpg")
-        FileOutputStream(file).use {
-            imgBitmap.compress(Bitmap.CompressFormat.JPEG, 100, it)
-        }
-
-        return withContext(Dispatchers.IO) {
-            val result = cloudinary.uploader().upload(file, ObjectUtils.emptyMap())
-            result["secure_url"].toString()
-        }
+    /** Decodifica la imagen reduciéndola para que su lado mayor no pase de [max] px. */
+    private fun decodeScaled(uri: Uri, max: Int): Bitmap? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+        var sample = 1
+        while (maxOf(bounds.outWidth, bounds.outHeight) / sample > max) sample *= 2
+        val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+        return contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, opts) }
     }
 
-    private fun validateFields(title: String, detail: String): Boolean {
-        if (title.isEmpty() || detail.isEmpty()) {
-            showIncorrectSignUpDialog("Asegúrate de llenar todos los campos")
-            return false
+    /** Sube la evidencia al backend (ReportService, vía Gateway) y devuelve su ruta relativa. */
+    private suspend fun uploadImage(): String? {
+        if (!this::imgBitmap.isInitialized) {
+            Toast.makeText(this, "No hay imagen seleccionada", Toast.LENGTH_SHORT).show()
+            return null
         }
-        if (imgEvidence.drawable == null || !this::imgBitmap.isInitialized) {
-            showIncorrectSignUpDialog("Asegúrate de subir una imagen")
-            return false
+        return withContext(Dispatchers.IO) {
+            try {
+                val out = ByteArrayOutputStream()
+                imgBitmap.compress(Bitmap.CompressFormat.JPEG, 85, out)
+                val body = out.toByteArray().toRequestBody("image/jpeg".toMediaType())
+                val part = MultipartBody.Part.createFormData("file", "evidencia.jpg", body)
+                val response = RetrofitClient.getClient(token).uploadReportImage(part).execute()
+                if (response.isSuccessful) response.body()?.url else {
+                    Log.e("UploadImage", "HTTP ${response.code()}")
+                    null
+                }
+            } catch (e: Exception) {
+                Log.e("UploadImage", "Fallo subiendo imagen: ${e.message}")
+                null
+            }
         }
-        return true
     }
 
     private fun showIncorrectSignUpDialog(texto: String) {

@@ -98,7 +98,7 @@
             <TextView
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:text="Create a new report"
+                android:text="Crear un reporte"
                 android:textSize="16sp"
                 android:textColor="#257180"
                 android:textStyle="bold"
@@ -357,6 +357,35 @@
             app:layout_constraintStart_toStartOf="@id/iconButton"
             app:layout_constraintTop_toTopOf="@id/iconButton" />
 
+    </androidx.constraintlayout.widget.ConstraintLayout>
+
+    <!-- HU-09: SOS de un toque, siempre visible sobre el mapa -->
+    <androidx.constraintlayout.widget.ConstraintLayout
+        android:id="@+id/btnSos"
+        android:layout_width="68dp"
+        android:layout_height="68dp"
+        android:layout_marginStart="10dp"
+        android:layout_marginBottom="12dp"
+        android:background="@drawable/circular_button"
+        android:backgroundTint="#D50000"
+        android:clickable="true"
+        android:focusable="true"
+        android:contentDescription="Botón SOS: avisar a mis contactos de confianza"
+        android:elevation="12dp"
+        app:layout_constraintBottom_toTopOf="@+id/iconButton"
+        app:layout_constraintStart_toStartOf="parent">
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="SOS"
+            android:textColor="@color/white"
+            android:textSize="21sp"
+            android:fontFamily="@font/poppins_bold"
+            app:layout_constraintBottom_toBottomOf="parent"
+            app:layout_constraintEnd_toEndOf="parent"
+            app:layout_constraintStart_toStartOf="parent"
+            app:layout_constraintTop_toTopOf="parent" />
     </androidx.constraintlayout.widget.ConstraintLayout>
 
     <!-- Panel de ruta estilo Google Maps: modo de viaje + ETA + cerrar -->

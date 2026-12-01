@@ -31,8 +31,10 @@ class AdapterFavorites(
     }
 
     fun updateFavorites(newFavoriteList: List<ContactEntity>) {
+        // Copia primero: quien llama puede pasar la misma lista que usa el adaptador
+        val copia = newFavoriteList.toList()
         favoriteList.clear()
-        favoriteList.addAll(newFavoriteList)
+        favoriteList.addAll(copia)
         notifyDataSetChanged()
     }
     fun removeContact(contact: ContactEntity) {

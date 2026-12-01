@@ -1,5 +1,7 @@
 package com.innovatech.peaceapp.Alert.ViewHolders
 
+import com.innovatech.peaceapp.ImageUrl
+
 import android.view.View
 import android.widget.ImageView
 import android.widget.TextView
@@ -27,7 +29,7 @@ class AlertViewHolder(view: View) : RecyclerView.ViewHolder(view) {
         // Load the image using Picasso
         if (!alertModel.imageUrl.isNullOrEmpty()) {
             Picasso.get()
-                .load(alertModel.imageUrl) // Load the image URL
+                .load(ImageUrl.resolve(alertModel.imageUrl)) // Load the image URL
                 .resize(300, 300) // Resize as needed
                 .centerCrop() // Center crop the image
                 .into(alertImage) // Set the image in the ImageView
